@@ -130,7 +130,8 @@ def build_info(num_episodes: int, num_frames: int, num_tasks: int, image_hw: tup
     }
 
 
-def convert_task(task: str, raw_root: Path, out_root: Path, filter_key: str, crf: int, overwrite: bool) -> str:
+def convert_task(task: str, raw_root: Path, out_root: Path, filter_key: str, crf: int, overwrite: bool,
+                 complement: bool = False) -> str:
     human_path, _ = HUMAN50_TASKS[task]
     hdf5_path = raw_root / human_path / HDF5_FILENAME
     out_dir = out_root / human_path / "lerobot"
@@ -143,7 +144,10 @@ def convert_task(task: str, raw_root: Path, out_root: Path, filter_key: str, crf
     (out_dir / "meta").mkdir(parents=True)
 
     with h5py.File(hdf5_path, "r") as f:
-        demos = sorted((d.decode() for d in f["mask"][filter_key][:]), key=_demo_sort_key)
+        selected = {d.decode() for d in f["mask"][filter_key][:]}
+        if complement:  # every demo NOT in the mask, e.g. the held-out demos of Human-50
+            selected = set(f["data"].keys()) - selected
+        demos = sorted(selected, key=_demo_sort_key)
         env_args = json.loads(f["data"].attrs["env_args"])
 
         task_to_index: dict[str, int] = {}
@@ -215,11 +219,14 @@ def main() -> None:
     parser.add_argument("--crf", type=int, default=18, help="H.264 CRF (lower = higher quality)")
     parser.add_argument("--num-workers", type=int, default=8)
     parser.add_argument("--overwrite", action="store_true")
+    parser.add_argument("--complement", action="store_true",
+                        help="export the demos NOT in --filter-key (held-out set for offline evaluation)")
     args = parser.parse_args()
 
     with ProcessPoolExecutor(max_workers=args.num_workers) as pool:
         futures = {
-            pool.submit(convert_task, t, args.raw_root, args.out_root, args.filter_key, args.crf, args.overwrite): t
+            pool.submit(convert_task, t, args.raw_root, args.out_root, args.filter_key, args.crf, args.overwrite,
+                        args.complement): t
             for t in args.tasks
         }
         failed = []
