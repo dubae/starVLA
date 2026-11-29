@@ -21,6 +21,7 @@ import numpy as np
 from PIL import Image
 
 from deployment.model_server.tools.websocket_policy_client import WebsocketClientPolicy
+from examples.simBenchmarks.Robocasa_human50.eval_files.chunk_execution import lowpass_arm
 from examples.simBenchmarks.Robocasa_human50.human50_tasks import CAMERA_NAMES, STATE_LAYOUT
 
 DEFAULT_IMAGE_KEYS = tuple(f"video.{cam}" for cam in CAMERA_NAMES)
@@ -38,6 +39,7 @@ class PolicyWarper:
         send_state: bool = True,
         flip_images: bool = True,
         num_steps: Optional[int] = None,
+        action_lpf_hz: Optional[float] = None,
     ) -> None:
         self.client = WebsocketClientPolicy(host, port)
         self.server_metadata = self.client.get_server_metadata()
@@ -52,6 +54,7 @@ class PolicyWarper:
         # images were stored upright.
         self.flip_images = flip_images
         self.num_steps = num_steps
+        self.action_lpf_hz = action_lpf_hz  # exp/interval-sum: low-pass the arm command of the whole chunk
 
         chunk = int(self.server_metadata.get("action_chunk_size", self.n_action_steps))
         if self.n_action_steps > chunk:
@@ -92,7 +95,8 @@ class PolicyWarper:
         response = self.client.predict_action(query)
         if response.get("status") != "ok":
             raise RuntimeError(f"policy server error: {response.get('error')}")
-        actions = np.asarray(response["data"]["actions"])[0]  # (chunk, 12), already un-normalized
+        actions = np.asarray(response["data"]["actions"])[0]  # (chunk, D >= 12), already un-normalized
+        actions = lowpass_arm(actions, self.action_lpf_hz)
         return actions[: self.n_action_steps]
 
     def close(self) -> None:

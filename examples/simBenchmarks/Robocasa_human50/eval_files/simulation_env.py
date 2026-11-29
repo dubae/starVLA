@@ -36,6 +36,7 @@ from examples.simBenchmarks.Robocasa_human50.eval_files.model2robocasa_human50_i
     DEFAULT_IMAGE_KEYS,
     PolicyWarper,
 )
+from examples.simBenchmarks.Robocasa_human50.eval_files.chunk_execution import ChunkExecutor
 from examples.simBenchmarks.Robocasa_human50.human50_tasks import (
     CAMERA_NAMES,
     CONTROLLER_CONFIG,
@@ -73,6 +74,10 @@ class Args:
     # policy receives come from the very same render call. Video episodes render every step.
     render_every_step: bool = os.environ.get("STARVLA_RENDER_EVERY_STEP", "0") == "1"
     num_shards: int = 1
+    # exp/interval-sum execution options (see chunk_execution.py); defaults = open loop, unchanged commands
+    action_lpf_hz: Optional[float] = None  # low-pass the predicted arm command along the chunk
+    track_gain: float = 0.0  # > 0: closed-loop tracking of the chunk's reference trajectory
+    track_ref: str = "nominal"  # nominal (from the commands) | learned (relpose checkpoints)
 
 
 def resolve_send_state(args: Args) -> bool:
@@ -141,27 +146,33 @@ class LazyCameras:
         return lazy_sensor
 
 
-def run_episode(env, policy: PolicyWarper, horizon: int, video_frames: Optional[list], render_every_step: bool = False) -> dict:
+def run_episode(env, policy: PolicyWarper, horizon: int, video_frames: Optional[list], render_every_step: bool = False,
+                executor: Optional[ChunkExecutor] = None) -> dict:
     t_reset = time.perf_counter()
     env.unset_ep_meta()  # sample a fresh scene (as robomimic's rollout does)
     obs = env.reset()
     t_reset = time.perf_counter() - t_reset
     cams = None if (render_every_step or video_frames is not None) else LazyCameras(env)
     instruction = env.get_ep_meta()["lang"]
-    queue: list[np.ndarray] = []
+    executor = executor or ChunkExecutor()
+    executor.reset()
+    queue: list[int] = []
     success, steps, t_policy, t_sim, n_queries = False, 0, 0.0, 0.0, 0
     for steps in range(1, horizon + 1):
         if not queue:
             if cams is not None and steps > 1 and cams.rendered_step != steps - 1:
                 raise RuntimeError(f"stale camera images at step {steps} (last render at step {cams.rendered_step})")
             t = time.perf_counter()
-            queue = list(policy.step(obs, instruction))
+            chunk = policy.step(obs, instruction)
+            executor.start(chunk, obs)
+            queue = list(range(len(chunk)))
             t_policy += time.perf_counter() - t
             n_queries += 1
         if cams is not None:
             cams.step, cams.on = steps, len(queue) == 1  # render only on the step before the next query
         t = time.perf_counter()
-        obs, _, _, _ = env.step(queue.pop(0))
+        queue.pop(0)
+        obs, _, _, _ = env.step(executor.command(obs))
         t_sim += time.perf_counter() - t
         if video_frames is not None:
             video_frames.append(np.concatenate(policy.upright_images(obs), axis=1))
@@ -180,6 +191,7 @@ def run_episode(env, policy: PolicyWarper, horizon: int, video_frames: Optional[
         "time_policy_s": round(t_policy, 2),
         "time_sim_s": round(t_sim, 2),
         "num_queries": n_queries,
+        **executor.stats(),
     }
 
 
@@ -204,6 +216,7 @@ def main(args: Args) -> None:
         n_action_steps=args.n_action_steps,
         send_state=send_state,
         num_steps=args.num_steps,
+        action_lpf_hz=args.action_lpf_hz,
     )
     logging.info("[human50] task=%s horizon=%d send_state=%s image_keys=%s server=%s",
                  args.task, horizon, send_state, args.image_keys, policy.server_metadata)
@@ -217,7 +230,8 @@ def main(args: Args) -> None:
     episodes, t0 = [], time.time()
     for ep in ep_ids:
         frames = [] if ep < args.n_video_episodes else None
-        result = run_episode(env, policy, horizon, frames, args.render_every_step)
+        result = run_episode(env, policy, horizon, frames, args.render_every_step,
+                             ChunkExecutor(args.track_gain, args.track_ref))
         result["episode"] = ep
         episodes.append(result)
         if frames:
@@ -248,6 +262,7 @@ def main(args: Args) -> None:
         "env_seed": env_seed,
         "shard": [args.shard_id, args.num_shards],
         "send_state": send_state,
+        "execution": {"action_lpf_hz": args.action_lpf_hz, "track_gain": args.track_gain, "track_ref": args.track_ref},
         "image_keys": list(args.image_keys),
         "image_size": list(args.image_size),
         "env_kwargs": {**EVAL_ENV_KWARGS, **(extra_kwargs or {})},
