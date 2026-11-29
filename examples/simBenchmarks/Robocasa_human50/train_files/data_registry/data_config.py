@@ -15,11 +15,13 @@ RoboCasa365 checkpoints.
 """
 
 import importlib.util
+import json
 from pathlib import Path
 
 from starVLA.dataloader.gr00t_lerobot.datasets import ModalityConfig
 from starVLA.dataloader.gr00t_lerobot.embodiment_tags import EmbodimentTag
 from starVLA.dataloader.gr00t_lerobot.transform.base import ComposedModalityTransform
+from starVLA.dataloader.gr00t_lerobot.transform.interval_sum import ActionIntervalSumTransform
 from starVLA.dataloader.gr00t_lerobot.transform.state_action import (
     StateActionSinCosTransform,
     StateActionToTensor,
@@ -74,12 +76,42 @@ class PandaOmronRoboCasaHuman50Chunk50DataConfig(PandaOmronRoboCasaHuman50DataCo
     action_indices = list(range(50))
 
 
+_INTERVAL_SUM_STATS = Path(__file__).resolve().parent / "human50_interval_sum_stats.json"
+
+
+class PandaOmronRoboCasaHuman50Chunk50IntervalSumDataConfig(PandaOmronRoboCasaHuman50Chunk50DataConfig):
+    """exp/interval-sum: the arm command (eef position + rotation) is predicted as per-slot normalized
+    interval sums S_i = sum(a[t..t+i]) (see ``ActionIntervalSumTransform`` and
+    ``compute_interval_sum_stats.py``); gripper / base / control mode stay min-max normalized raw actions.
+    Train with ``drop_incomplete_action_chunks: true`` (the stats come from complete chunks)."""
+
+    def transform(self):
+        stats = json.loads(_INTERVAL_SUM_STATS.read_text())
+        assert stats["horizon"] == len(self.action_indices), "stats horizon != action chunk"
+        arm_keys = list(stats["keys"])
+        return ComposedModalityTransform(transforms=[
+            StateActionToTensor(apply_to=self.state_keys),
+            StateActionSinCosTransform(apply_to=self.state_keys),
+            StateActionToTensor(apply_to=self.action_keys),
+            ActionIntervalSumTransform(
+                apply_to=arm_keys, key_slices=stats["keys"],
+                mean=stats["mean"], std=stats["std"], scale=stats["scale"],
+            ),
+            StateActionTransform(
+                apply_to=[k for k in self.action_keys if k not in arm_keys],
+                normalization_modes={k: "min_max" for k in self.action_keys if k not in arm_keys},
+            ),
+        ])
+
+
 _ROBOT_TAG = "panda_omron_robocasa_human50"
 _ROBOT_TAG_CHUNK50 = "panda_omron_robocasa_human50_chunk50"
+_ROBOT_TAG_CHUNK50_ISUM = "panda_omron_robocasa_human50_chunk50_isum"
 
 ROBOT_TYPE_CONFIG_MAP = {
     _ROBOT_TAG: PandaOmronRoboCasaHuman50DataConfig(),
     _ROBOT_TAG_CHUNK50: PandaOmronRoboCasaHuman50Chunk50DataConfig(),
+    _ROBOT_TAG_CHUNK50_ISUM: PandaOmronRoboCasaHuman50Chunk50IntervalSumDataConfig(),
 }
 
 
@@ -94,6 +126,8 @@ DATASET_NAMED_MIXTURES = {
     "robocasa_human50_all": _entries(_tasks.HUMAN50_TASKS),
     # 50-step action chunks (framework.action_model.action_horizon: 50)
     "robocasa_human50_all_chunk50": _entries(_tasks.HUMAN50_TASKS, _ROBOT_TAG_CHUNK50),
+    # exp/interval-sum: arm command as per-slot normalized interval sums (decoded back in the server)
+    "robocasa_human50_all_chunk50_isum": _entries(_tasks.HUMAN50_TASKS, _ROBOT_TAG_CHUNK50_ISUM),
     "robocasa_human50_pnp": _entries(_PNP),
     "robocasa_human50_non_pnp": _entries(t for t in _tasks.HUMAN50_TASKS if t not in _PNP),
     # Single-task mixtures, e.g. ``robocasa_human50_OpenDrawer`` (smoke tests / per-task baselines).
