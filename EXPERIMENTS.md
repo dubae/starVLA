@@ -16,6 +16,7 @@ W&B: https://forge.coreweave.com/wandb/duhoe/starvla_poc, runs named `{branch}_{
 | `exp/drift` | Can a one-step Drifting generator replace flow matching (1 NFE)? | `objective: drift`, G=16 samples/obs, R=[0.02, 0.05, 0.2] | G16 50k done (2026-11-24); B1 (+ forward-dynamics latent loss) failed twice, in progress | 26.0% (OSMesa); EGL partial 5 tasks 36.4% |
 | `exp/timestep` | Train flow matching only at the timesteps used at inference? | `time_sampling: discrete`, t ~ U{0.1, ..., 1.0} (`train_num_steps: 10`) instead of Beta(1.5, 1) on (0, 1]; 2 GPUs x 16 | done (2026-11-25) | 30.7% (OSMesa; A 30.3% OSMesa) |
 | `exp/cfg` | Does classifier-free guidance on the observation help the VLA policy? | train with p=0.1 null conditioning (vision + language replaced by null tokens together, state kept); sample v = v_null + w (v_cond - v_null) | done (2026-11-26) | w=1 30.7%, w=2 25.6% (OSMesa; A 30.3% OSMesa) |
+| `exp/interval-sum` | Does predicting interval sums S_i = sum(a[t..t+i]) of the arm command (instead of raw a_i) help? | A-pad: `drop_incomplete_action_chunks: true` (no end padding; control). B: A-pad + arm pos/rot target S_i with per-slot z-score, decoded a_i = S_i - S_{i-1} in the server | planned (2026-11-29) | pending (vs A-pad, A 30.3% OSMesa) |
 
 ## Details
 
