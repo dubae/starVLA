@@ -1,0 +1,71 @@
+# exp/interval-sum variant 3 (relpose): A-pad + the recorded eef pose trajectory relative to the chunk start
+# (D_i, Q_i: 7 extra target dims, see ActionRelPoseTransform), a reference for closed-loop tracking at eval.
+run_id: starvla_smolvla_relpose_robocasa_human50
+run_root_dir: results/Checkpoints
+seed: 42
+wandb_entity: your_wandb_entity
+wandb_project: starVLA_robocasa_human50
+is_debug: false
+
+# SmolVLA full fine-tuning, following the official LeRobot `lerobot/smolvla_robocasa`
+# recipe (train_config.json): all weights trainable, chunk_size 50, batch 32,
+# AdamW 1e-4 (0.9, 0.95), 1k warmup, cosine decay to 2.5e-6.
+framework:
+  name: SmolVLA
+  action_model:
+    action_dim: 19        # 12-D command (as A-pad) + eef_track_position D (3) + eef_track_rotation Q (4)
+    action_horizon: 50    # must match PandaOmronRoboCasaHuman50Chunk50DataConfig.action_indices
+  smolvla:
+    vlm_model_name: HuggingFaceTB/SmolVLM2-500M-Video-Instruct
+    pretrained_policy_path: lerobot/smolvla_base
+    num_images: 3         # left agentview, right agentview, eye-in-hand (training registry order)
+    num_steps: 10         # Euler denoising steps at inference
+    freeze_vision_encoder: false
+    train_expert_only: false
+
+datasets:
+  vla_data:
+    dataset_py: lerobot_datasets
+    include_state: true   # SmolVLA conditions on proprio state (16-D -> sin/cos 32-D)
+    data_root_dir: playground/Datasets/robocasa_human50_relpose  # view made by make_relpose_dataset.py
+    data_mix: robocasa_human50_all_chunk50_relpose
+    action_type: delta_ee
+    sequential_step_sampling: false
+    per_device_batch_size: 32
+    num_workers: 8
+    load_all_data_for_training: true
+    obs_image_size: [224, 224]
+    delete_pause_frame: false
+    # exp/interval-sum: sample only base frames whose 50-step chunk stays inside the episode
+    # (A pads past the end by repeating the last action, ~11% of targets).
+    drop_incomplete_action_chunks: true
+    # float32 samples (default float16): decoding interval sums by differencing amplifies fp16 rounding
+    # of late slots; set in both exp/interval-sum runs so they differ only in the target.
+    state_action_dtype: float32
+    video_backend: torchvision_av
+
+trainer:
+  max_train_steps: 50000
+  num_warmup_steps: 1000
+  save_interval: 10000
+  eval_interval: 5000
+  learning_rate:
+    base: 1.0e-04
+  lr_scheduler_type: cosine_with_min_lr
+  scheduler_specific_kwargs:
+    min_lr: 2.5e-06
+  freeze_modules: ''
+  loss_scale:
+    vla: 1.0
+  # Under DeepSpeed the clipping value in starVLA/config/deepseeds/ds_config.yaml (1.0) applies.
+  max_grad_norm: 1.0
+  weight_decay: 1.0e-10
+  logging_frequency: 50
+  gradient_clipping: 1.0
+  gradient_accumulation_steps: 1
+
+  optimizer:
+    name: AdamW
+    betas: [0.9, 0.95]
+    eps: 1.0e-08
+    weight_decay: 1.0e-10

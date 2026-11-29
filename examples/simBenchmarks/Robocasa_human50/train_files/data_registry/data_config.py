@@ -22,6 +22,7 @@ from starVLA.dataloader.gr00t_lerobot.datasets import ModalityConfig
 from starVLA.dataloader.gr00t_lerobot.embodiment_tags import EmbodimentTag
 from starVLA.dataloader.gr00t_lerobot.transform.base import ComposedModalityTransform
 from starVLA.dataloader.gr00t_lerobot.transform.interval_sum import ActionIntervalSumTransform
+from starVLA.dataloader.gr00t_lerobot.transform.rel_pose import ActionRelPoseTransform
 from starVLA.dataloader.gr00t_lerobot.transform.state_action import (
     StateActionSinCosTransform,
     StateActionToTensor,
@@ -104,14 +105,44 @@ class PandaOmronRoboCasaHuman50Chunk50IntervalSumDataConfig(PandaOmronRoboCasaHu
         ])
 
 
+_RELPOSE_STATS = Path(__file__).resolve().parent / "human50_relpose_stats.json"
+_TRACK_KEYS = ["action.eef_track_position", "action.eef_track_rotation"]
+
+
+class PandaOmronRoboCasaHuman50Chunk50RelPoseDataConfig(PandaOmronRoboCasaHuman50Chunk50DataConfig):
+    """exp/interval-sum variant 3 (relpose): A-pad's 12-D command target plus the recorded eef pose
+    trajectory relative to the chunk start (D_i = p_{t+i} - p_t, Q_i = q_{t+i} q_t^-1, base frame;
+    per-slot standardized, see ``ActionRelPoseTransform``), i.e. a 19-D action. The eval client sends
+    the first 12 dims to the env and can use D / Q as the reference of a tracking controller.
+    Needs the dataset view from ``make_relpose_dataset.py`` (adds the two track keys)."""
+
+    action_keys = PandaOmronRoboCasaHuman50Chunk50DataConfig.action_keys + _TRACK_KEYS
+    action_key_dims = {**PandaOmronRoboCasaHuman50Chunk50DataConfig.action_key_dims,
+                       "action.eef_track_position": 3, "action.eef_track_rotation": 4}
+
+    def transform(self):
+        stats = json.loads(_RELPOSE_STATS.read_text())
+        assert stats["horizon"] == len(self.action_indices), "stats horizon != action chunk"
+        cmd_keys = [k for k in self.action_keys if k not in _TRACK_KEYS]
+        return ComposedModalityTransform(transforms=[
+            StateActionToTensor(apply_to=self.state_keys),
+            StateActionSinCosTransform(apply_to=self.state_keys),
+            StateActionToTensor(apply_to=self.action_keys),
+            ActionRelPoseTransform(apply_to=_TRACK_KEYS, mean=stats["mean"], std=stats["std"], scale=stats["scale"]),
+            StateActionTransform(apply_to=cmd_keys, normalization_modes={k: "min_max" for k in cmd_keys}),
+        ])
+
+
 _ROBOT_TAG = "panda_omron_robocasa_human50"
 _ROBOT_TAG_CHUNK50 = "panda_omron_robocasa_human50_chunk50"
 _ROBOT_TAG_CHUNK50_ISUM = "panda_omron_robocasa_human50_chunk50_isum"
+_ROBOT_TAG_CHUNK50_RELPOSE = "panda_omron_robocasa_human50_chunk50_relpose"
 
 ROBOT_TYPE_CONFIG_MAP = {
     _ROBOT_TAG: PandaOmronRoboCasaHuman50DataConfig(),
     _ROBOT_TAG_CHUNK50: PandaOmronRoboCasaHuman50Chunk50DataConfig(),
     _ROBOT_TAG_CHUNK50_ISUM: PandaOmronRoboCasaHuman50Chunk50IntervalSumDataConfig(),
+    _ROBOT_TAG_CHUNK50_RELPOSE: PandaOmronRoboCasaHuman50Chunk50RelPoseDataConfig(),
 }
 
 
@@ -128,6 +159,8 @@ DATASET_NAMED_MIXTURES = {
     "robocasa_human50_all_chunk50": _entries(_tasks.HUMAN50_TASKS, _ROBOT_TAG_CHUNK50),
     # exp/interval-sum: arm command as per-slot normalized interval sums (decoded back in the server)
     "robocasa_human50_all_chunk50_isum": _entries(_tasks.HUMAN50_TASKS, _ROBOT_TAG_CHUNK50_ISUM),
+    # exp/interval-sum variant 3: + recorded relative eef pose trajectory (data root robocasa_human50_relpose)
+    "robocasa_human50_all_chunk50_relpose": _entries(_tasks.HUMAN50_TASKS, _ROBOT_TAG_CHUNK50_RELPOSE),
     "robocasa_human50_pnp": _entries(_PNP),
     "robocasa_human50_non_pnp": _entries(t for t in _tasks.HUMAN50_TASKS if t not in _PNP),
     # Single-task mixtures, e.g. ``robocasa_human50_OpenDrawer`` (smoke tests / per-task baselines).
