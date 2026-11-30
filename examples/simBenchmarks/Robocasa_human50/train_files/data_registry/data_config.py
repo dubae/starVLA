@@ -96,6 +96,9 @@ DATASET_NAMED_MIXTURES = {
     "robocasa_human50_all_chunk50": _entries(_tasks.HUMAN50_TASKS, _ROBOT_TAG_CHUNK50),
     "robocasa_human50_pnp": _entries(_PNP),
     "robocasa_human50_non_pnp": _entries(t for t in _tasks.HUMAN50_TASKS if t not in _PNP),
+    # exp/robocasa_agent: the 16 non-PnP tasks with 50-step chunks. The same mixture serves the
+    # human and the agent datasets (same relative paths under different data_root_dir).
+    "robocasa_human50_non_pnp_chunk50": _entries((t for t in _tasks.HUMAN50_TASKS if t not in _PNP), _ROBOT_TAG_CHUNK50),
     # Single-task mixtures, e.g. ``robocasa_human50_OpenDrawer`` (smoke tests / per-task baselines).
     **{f"robocasa_human50_{t}": _entries([t]) for t in _tasks.HUMAN50_TASKS},
 }
