@@ -16,9 +16,23 @@ W&B: https://forge.coreweave.com/wandb/duhoe/starvla_poc, runs named `{branch}_{
 | `exp/drift` | Can a one-step Drifting generator replace flow matching (1 NFE)? | `objective: drift`, G=16 samples/obs, R=[0.02, 0.05, 0.2] | G16 50k done (2026-11-24); B1 (+ forward-dynamics latent loss) failed twice, in progress | 26.0% (OSMesa); EGL partial 5 tasks 36.4% |
 | `exp/timestep` | Train flow matching only at the timesteps used at inference? | `time_sampling: discrete`, t ~ U{0.1, ..., 1.0} (`train_num_steps: 10`) instead of Beta(1.5, 1) on (0, 1]; 2 GPUs x 16 | done (2026-11-25) | 30.7% (OSMesa; A 30.3% OSMesa) |
 | `exp/cfg` | Does classifier-free guidance on the observation help the VLA policy? | train with p=0.1 null conditioning (vision + language replaced by null tokens together, state kept); sample v = v_null + w (v_cond - v_null) | done (2026-11-26) | w=1 30.7%, w=2 25.6% (OSMesa; A 30.3% OSMesa) |
-| `exp/interval-sum` | Does predicting interval sums S_i = sum(a[t..t+i]) of the arm command (instead of raw a_i) help? | A-pad: `drop_incomplete_action_chunks: true` (no end padding; control). B: A-pad + arm pos/rot target S_i with per-slot z-score, decoded a_i = S_i - S_{i-1} in the server | planned (2026-11-29) | pending (vs A-pad, A 30.3% OSMesa) |
+| `exp/interval-sum` | Does predicting interval sums S_i = sum(a[t..t+i]) of the arm command (instead of raw a_i) help? | A-pad: `drop_incomplete_action_chunks: true` (no end padding; control). B: A-pad + arm pos/rot target S_i with per-slot z-score, decoded a_i = S_i - S_{i-1} in the server. Follow-ups: (1) arm LPF 3 Hz at decode, (2) closed-loop tracking of the chunk (K=0.5), (3) relpose: + recorded relative eef pose D_i, Q_i as 7 extra target dims | done (2026-11-30) | A-pad 33.7%, B 29.9%, B+LPF 33.5%; tracking hurts everywhere (A-pad 27.3%, B+LPF 24.7%, relpose 33.4% learned / 28.8% nominal); relpose open-loop 36.1% (30k ckpt 29.9%); one seed (OSMesa; A 30.3% OSMesa) |
 
 ## Details
+
+### exp/interval-sum
+W&B: `exp/interval-sum_human50_smolvla_{pad,isum,relpose}_50k` (`eval_osmesa*/`, `offline_heldout/`). Code: 9799567, 29494b3, 3a72324.
+One seed, OSMesa, 24 tasks x 50 episodes (1 seed: ~+-3 %p noise between runs).
+- B's interval-sum target gives no gain. Decoding a_i = S_i - S_{i-1} turns the per-slot error of S into step-to-step
+  jitter (held-out: second-difference energy ~120x the recorded commands pooled, MSE 0.118 vs 0.077 for A-pad), and
+  B's cumulative sum is not more accurate than A-pad's. A 3 Hz low-pass at decode removes the jitter: 29.9% -> 33.5% (= A-pad 33.7%).
+- The command is not a displacement: the best linear command->motion model (lag kernel, 0.0109 m/unit) still misses the
+  recorded eef displacement by 19 / 42 / 72 mm at step 10 / 25 / 49 with the ground-truth commands.
+- Closed-loop tracking of the chunk (K=0.5) lowers success for every model (-3 to -9 %p), mostly Doors and Drawers
+  (contact tasks), even with the learned reference (tracking error 13 mm, 15% of commands clipped).
+- relpose's learned reference D_i is no better than "stay put" on held-out demos (247 vs 246 mm at step 49) and nearly
+  equal to the motion implied by its own commands (cos 0.99): it adds no information beyond the commands. Its open-loop
+  36.1% (+2.4 %p vs A-pad) is within one-seed noise (30k checkpoint 29.9%); needs more seeds before it counts.
 
 ### exp/smolvla-kv-stopgrad
 W&B: `exp/smolvla-kv-stopgrad_human50_smolvla_kvsg_50k` (backfilled).
