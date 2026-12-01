@@ -33,7 +33,7 @@ if [[ "${SKIP_COLLECT:-0}" != "1" ]]; then
   for t in $TASKS; do
     out=$($RP -c "from examples.simBenchmarks.Robocasa_human50.agent_teleop import scene as S; from examples.simBenchmarks.Robocasa_human50.human50_tasks import HUMAN50_TASKS as H, HDF5_FILENAME as F; print(S.AGENT_RAW / H['$t'][0] / F)" 2>/dev/null | tail -1)
     [[ -f $out ]] && { echo "[collect] $t exists"; continue; }
-    MUJOCO_GL=egl $RP -m examples.simBenchmarks.Robocasa_human50.agent_teleop.collect --task $t --workers ${COLLECT_WORKERS:-20} --attempts 3 \
+    MUJOCO_GL=egl $RP -m examples.simBenchmarks.Robocasa_human50.agent_teleop.collect --task $t --workers ${COLLECT_WORKERS:-20} --attempts 3 --gpus ${COLLECT_GPUS:-1} \
       > $L/collect_$t.log 2>&1
     mark "collect_${t}(exit=$?) $(grep -E '^\[' $L/collect_$t.log | tail -1)"
   done
