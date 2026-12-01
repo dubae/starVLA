@@ -12,6 +12,8 @@ L=${LOG_DIR:-/mnt/nvme/duhoekim/logs/robocasa_agent}; mkdir -p $L
 RP=/mnt/nvme/duhoekim/envs/robocasa/bin/python
 export STARVLA_PYTHON=/mnt/nvme/duhoekim/envs/starVLA/bin/python ROBOCASA_PYTHON=$RP
 export HF_HOME=/mnt/nvme/duhoekim/hf_home TRANSFORMERS_CACHE=/mnt/nvme/duhoekim/hf_home/hub WANDB_MODE=online
+# one BLAS/OpenMP thread per sim process (otherwise ~127 threads each on the 28-CPU cgroup)
+export OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 NUMEXPR_NUM_THREADS=1
 STEPS=${STEPS:-30000}; SAVE=${SAVE:-10000}
 DS=playground/Datasets; AGENT_RAW=$DS/robocasa_agent50_raw
 TASKS=$($RP -c "from examples.simBenchmarks.Robocasa_human50.human50_tasks import AGENT_POC_TASKS as T; print(' '.join(T))" 2>/dev/null | tail -1)
