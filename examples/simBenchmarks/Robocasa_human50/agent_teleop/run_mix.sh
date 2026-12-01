@@ -20,7 +20,7 @@ mark "eval_mix_start"
 MUJOCO_GL=osmesa PYOPENGL_PLATFORM=osmesa LP_NUM_THREADS=1 CKPT=$CKPT OUT_DIR=${CKPT%.*}.eval/robocasa_human50_osmesa \
 EVAL_TASKS="$TASKS" SERVER_GPU_IDS=$G RENDER_GPU_IDS=$G SERVERS_PER_GPU=4 BASE_PORT=$((6100 + 100 * G)) EPISODE_SHARDS=2 \
 CLIENT_THREADS=1 SERVER_THREADS=8 N_EPISODES=50 N_ACT=50 SEED=0 MAX_PARALLEL=${MAX_PARALLEL:-24} \
-CLIENT_ARGS="--args.n-video-episodes 1" STARVLA_ENV=/mnt/nvme/duhoekim/envs/starVLA ROBOCASA_ENV=/mnt/nvme/duhoekim/envs/robocasa \
+CLIENT_ARGS="--args.n-video-episodes 1" STARVLA_PYTHON=/mnt/nvme/duhoekim/envs/starVLA/bin/python ROBOCASA_PYTHON=/mnt/nvme/duhoekim/envs/robocasa/bin/python \
   bash examples/simBenchmarks/Robocasa_human50/eval_files/run_eval.sh all > $L/eval_mix.log 2>&1
 mark "eval_mix_end(exit=$?)"
 mark "MIX_DONE"
