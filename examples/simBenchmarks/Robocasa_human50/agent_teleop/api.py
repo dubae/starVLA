@@ -35,6 +35,7 @@ class RobotAPI:
         self.t = 0
         self.grip = -1.0
         self.success_t: int | None = None
+        self.noise, self.noise_rng = 0.0, np.random.default_rng(0)
         self.obs = env._get_observations(force_update=True)
 
     # ------------------------------------------------------------------ state
@@ -83,8 +84,11 @@ class RobotAPI:
         if grip is not None:
             self.grip = 1.0 if grip > 0 else -1.0
         a = np.zeros(12)
-        a[0:3] = np.clip(arm_pos, -1, 1)
-        a[3:6] = np.clip(arm_rot, -1, 1)
+        a[0:3] = np.asarray(arm_pos, dtype=float)
+        a[3:6] = np.asarray(arm_rot, dtype=float)
+        if self.noise > 0:  # retry-only exploration noise on the arm command (collect.py --retry-noise)
+            a[0:6] += self.noise_rng.normal(0.0, self.noise, 6)
+        a[0:6] = np.clip(a[0:6], -1, 1)
         a[6] = self.grip
         a[11] = -1.0
         if self.recorder is not None:

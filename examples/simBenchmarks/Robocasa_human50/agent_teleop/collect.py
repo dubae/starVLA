@@ -64,11 +64,12 @@ def load_policy(path: Path):
     return mod
 
 
-def run_episode(env, task, d: S.Demo, tex, policy, record: bool, seed: int, horizon: int):
+def run_episode(env, task, d: S.Demo, tex, policy, record: bool, seed: int, horizon: int, noise: float = 0.0):
     S.restore(env, d, tex)
     rec = Recorder(images=record) if record else Recorder(images=False)
     api = RobotAPI(env, horizon=horizon, recorder=rec)
     api.rng = np.random.default_rng(seed)
+    api.noise, api.noise_rng = noise, np.random.default_rng(seed + 7)
     api.demo = d
     err = None
     try:
@@ -85,7 +86,7 @@ def run_episode(env, task, d: S.Demo, tex, policy, record: bool, seed: int, hori
 
 
 def _worker(args):
-    task, demos, gpu, record, attempts, policy_path = args
+    task, demos, gpu, record, attempts, policy_path, retry_noise = args
     os.environ.setdefault("MUJOCO_EGL_DEVICE_ID", str(gpu))
     policy = load_policy(Path(policy_path))
     env = S.make_env(task, render=record)
@@ -99,8 +100,9 @@ def _worker(args):
             raise RuntimeError(f"{task} {demo}: no texture index; run match_textures.py first")
         for att in range(attempts):
             t0 = time.time()
-            api, rec, err = run_episode(env, task, d, tex, policy, record, seed=1000 * att + int(demo.split("_")[1]), horizon=horizon)
-            r = dict(demo=demo, attempt=att, success=api.done, success_t=api.success_t, steps=api.t,
+            api, rec, err = run_episode(env, task, d, tex, policy, record, seed=1000 * att + int(demo.split("_")[1]), horizon=horizon,
+                                        noise=retry_noise if att > 0 else 0.0)
+            r = dict(demo=demo, attempt=att, noise=api.noise, success=api.done, success_t=api.success_t, steps=api.t,
                      human_steps=d.human_len, err=err, sec=round(time.time() - t0, 1))
             if record and api.done:
                 ep = dict(d.ep_meta)
@@ -114,6 +116,39 @@ def _worker(args):
                 break
     env.close()
     return out
+
+
+def append_hdf5(task: str, results: list[dict], policy_path: Path, path: Path):
+    """Add newly recorded successful demos to an existing agent HDF5 (other demos untouched)."""
+    import h5py
+
+    new = [r for r in results if r.get("traj") is not None]
+    if not new:
+        return
+    sha = hashlib.sha256(policy_path.read_bytes()).hexdigest()[:12]
+    with h5py.File(path, "a") as f:
+        for r in new:
+            t = r["traj"]
+            if r["demo"] in f["data"]:
+                del f["data"][r["demo"]]
+            g = f["data"].create_group(r["demo"])
+            g.create_dataset("actions", data=t["actions"])
+            g.create_dataset("states", data=t["states"])
+            for k, v in t["obs"].items():
+                g.create_dataset(f"obs/{k}", data=v, compression="gzip" if k.endswith("_image") else None)
+            n = len(t["actions"])
+            g.create_dataset("dones", data=np.eye(1, n, n - 1, dtype=np.int64)[0])
+            g.create_dataset("rewards", data=np.zeros(n))
+            g.attrs.update(ep_meta=t["ep_meta"], model_file=t["model_file"], num_samples=n, source="agent",
+                           policy_sha=sha, attempt=r["attempt"], success_t=r["success_t"], tex_ind=t["tex"],
+                           retry_noise=r.get("noise", 0.0))
+        names = sorted(f["data"].keys(), key=lambda d: int(d.split("_")[1]))
+        del f[f"mask/{FILTER_KEY}"]
+        f.create_dataset(f"mask/{FILTER_KEY}", data=np.array([d.encode() for d in names]))
+        f["data"].attrs["total"] = int(sum(f["data"][d]["actions"].shape[0] for d in names))
+        meta = json.loads(f["data"].attrs["agent_meta"])
+        meta.update(n_success=len(names), appended=sorted(set(meta.get("appended", [])) | {r["demo"] for r in new}))
+        f["data"].attrs["agent_meta"] = json.dumps(meta)
 
 
 def write_hdf5(task: str, results: list[dict], policy_path: Path, path: Path):
@@ -139,7 +174,8 @@ def write_hdf5(task: str, results: list[dict], policy_path: Path, path: Path):
             g.create_dataset("dones", data=np.eye(1, n, n - 1, dtype=np.int64)[0])
             g.create_dataset("rewards", data=np.zeros(n))
             g.attrs.update(ep_meta=t["ep_meta"], model_file=t["model_file"], num_samples=n, source="agent",
-                           policy_sha=sha, attempt=r["attempt"], success_t=r["success_t"], tex_ind=t["tex"])
+                           policy_sha=sha, attempt=r["attempt"], success_t=r["success_t"], tex_ind=t["tex"],
+                           retry_noise=r.get("noise", 0.0))
             total += n
         g0.attrs["total"] = total
         names = np.array([r["demo"].encode() for r in ok])
@@ -157,12 +193,15 @@ def main():
     ap.add_argument("--workers", type=int, default=4)
     ap.add_argument("--attempts", type=int, default=1, help="retries per scene (api.rng reseeded)")
     ap.add_argument("--gpus", default="0,1")
+    ap.add_argument("--append", action="store_true", help="merge the recorded demos into the existing HDF5")
+    ap.add_argument("--retry-noise", type=float, default=0.0,
+                    help="std of Gaussian noise added to the normalized arm command on retries (attempt > 0)")
     a = ap.parse_args()
     policy_path = (a.policy or POLICY_DIR / f"{a.task}.py").resolve()
     demos = a.demos or S.human_demos(a.task)
     n = max(1, min(a.workers, len(demos)))
     gpus = [int(g) for g in a.gpus.split(",")]
-    jobs = [(a.task, demos[i::n], gpus[i % len(gpus)], not a.dev, a.attempts, str(policy_path)) for i in range(n)]
+    jobs = [(a.task, demos[i::n], gpus[i % len(gpus)], not a.dev, a.attempts, str(policy_path), a.retry_noise) for i in range(n)]
     t0 = time.time()
     with mp.get_context("spawn").Pool(n) as pool:
         results = [r for rs in pool.map(_worker, jobs) for r in rs]
@@ -180,7 +219,7 @@ def main():
         print("  FAIL", r["demo"], (r["err"] or "no success before policy returned").strip().splitlines()[-1][:200])
     if not a.dev:
         out = S.AGENT_RAW / HUMAN50_TASKS[a.task][0] / HDF5_FILENAME
-        write_hdf5(a.task, results, policy_path, out)
+        (append_hdf5 if a.append and out.exists() else write_hdf5)(a.task, results, policy_path, out)
         print("wrote", out)
 
 

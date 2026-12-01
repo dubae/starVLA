@@ -493,3 +493,70 @@ def close_by_up(api, d, r_push=0.25, th_goal=0.035, dx_cross=0.06):
     if d.theta() > th_goal:
         api.move_to(api.eef_pos() + [0, 0, -0.06] + 0.06 * d.n(), grip=1, max_steps=12, pos_tol=0.03)
         close_tip(api, d, z_push + 0.06, th_goal)
+
+
+def beside_hinge_blocked(api, d, s_range=(-0.08, -0.01), dx_range=(0.05, 0.35), dz_below=0.3):
+    """True if a fridge stands right beside the door's hinge in front of the cabinet
+    plane, where close_by_sweep / close_by_up pass the hand under the door and rise next to the hinge.
+    Uses collision-geom AABBs (privileged state); s: lateral coordinate along e0 from the hinge
+    (negative = beyond the hinge), dx: distance in front of the closed door plane."""
+    if type(api.env.door_fxtr).__name__ == "Microwave":
+        return False  # microwave doors: the standard paths work (the thick door and front block close_outer_edge)
+    sim, m = api.sim, api.sim.model
+    own = api.env.door_fxtr.name
+    a = d.anchor()
+    for g in range(m.ngeom):
+        if m.geom_contype[g] == 0 and m.geom_conaffinity[g] == 0:
+            continue
+        name = m.geom_id2name(g) or ""
+        if "fridge" not in name or name.startswith(own):
+            continue
+        c = sim.data.geom_xpos[g]
+        M = sim.data.geom_xmat[g].reshape(3, 3)
+        half = np.abs(M) @ m.geom_size[g] if m.geom_type[g] == 6 else np.full(3, m.geom_rbound[g])
+        lo, hi = c - half, c + half
+        if hi[2] < d.zlo - dz_below or lo[2] > d.zhi:
+            continue
+        # AABB extent along e0 / n0 (both horizontal, axis-aligned with the kitchen walls)
+        sc, dc = np.dot(c - a, d.e0), np.dot(c - a, d.n0)
+        sh, dh = np.dot(half, np.abs(d.e0)), np.dot(half, np.abs(d.n0))
+        if sc + sh > s_range[0] and sc - sh < s_range[1] and dc + dh > dx_range[0] and dc - dh < dx_range[1]:
+            log(api, "beside hinge:", name)
+            return True
+    return False
+
+
+def close_outer_edge(api, d, th_goal=0.035, r_margin=0.07):
+    """Close an open wall-cabinet door whose hinge side is blocked (fridge beside the hinge): pass the
+    hand under the door's bottom edge near its free edge (the door overhangs free space there) to its
+    outer side, then press the fingertips (hand pointing at the outer face, fingers vertical) on the
+    outer face just above its bottom edge and follow the door's arc shut."""
+    r = d.r_free - r_margin + api.rng.uniform(-0.03, 0.03)
+    zc = d.zlo - 0.10
+    zp = d.zlo + 0.06
+    on = abs(d.off_out)
+    qn = lambda th: quat_from_axes(-d.n(th), finger_near(api, Z))
+    q0 = qn(d.theta())
+    log(api, d.name, "outer-edge close th", round(np.degrees(d.theta()), 1))
+    for name, p, q in (("in", d.point(r, -0.10, zc), None),
+                       ("cross", d.point(r, on + 0.10, zc), q0),
+                       ("up", d.point(r, on + 0.08, zp), q0)):
+        ok = api.move_to(p, q, grip=1, max_steps=50, pos_tol=0.025, rot_tol=0.15)
+        log(api, name, ok, "err", round(float(np.linalg.norm(api.eef_pos() - p)), 3), "th", round(np.degrees(d.theta()), 1),
+            door_coords(d, api.eef_pos()), contacts(api)[:3])
+    stall, best = 0, d.theta()
+    for _ in range(250):
+        th = d.theta()
+        if th <= th_goal or api.done:
+            break
+        tt = th - 0.25
+        dep = 0.03 if th > 0.2 else 0.06  # press deeper for the last degrees (door seal)
+        api.move_to(d.point(r, on - dep, zp, tt), qn(tt), grip=1, max_steps=1, pos_tol=0, rot_tol=0, max_speed=0.8)
+        if th < best - 0.005:
+            best, stall = th, 0
+        else:
+            stall += 1
+            if stall > 30:
+                break
+    log(api, "outer-edge push done th", round(np.degrees(d.theta()), 1))
+    api.move_to(api.eef_pos() + 0.06 * d.n(), grip=1, max_steps=10, pos_tol=0.03)

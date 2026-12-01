@@ -6,7 +6,9 @@ Tip (open_by_tip): crack the door ~40 deg open with the handle, reach around its
 inner side and push the inner face open with the fingertips; keeps the arm clear of fixtures beside
 the hinge (fridges) that can block a full pull of left-hinged cabinet doors.
 Microwave -> pull. Left-hinged cabinet -> tip. Right-hinged cabinet -> pull, or (30% of attempts,
-api.rng) tip with the hand tilted forward, since a fridge on the right can block the pull."""
+api.rng) tip with the hand tilted forward, since a fridge on the right can block the pull.
+Right-hinged cabinet with a fridge right beside the hinge: the handle's arc passes over the arm's base
+(the pull stalls at ~55 deg), so crack it ~40 deg with the handle and push the inner face (tip)."""
 from examples.simBenchmarks.Robocasa_human50.agent_teleop.policies import _doors_common as C
 
 
@@ -16,6 +18,8 @@ def run(api):
             C.open_by_pull(api, d)
         elif C.hinge_on_left(api, d):
             C.open_by_tip(api, d, use_rot=False, edge_margin=max(0.07, 0.6 - d.r_free))
+        elif C.beside_hinge_blocked(api, d):
+            C.open_by_tip(api, d, th_pull=C.np.radians(api.rng.uniform(36, 42)), use_rot=False)
         elif api.rng.random() < 0.7:
             C.open_by_pull(api, d)
         else:
