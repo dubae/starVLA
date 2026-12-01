@@ -30,12 +30,16 @@ PROTOCOL = ("RoboCasa Human-50 (v0.2) official eval split (obj_instance_split B,
 DATA = {"human": ("robocasa_human50_matched", "Human-50 teleoperation demos (the official 50_demos of each task)"),
         "agent": ("robocasa_agent50", "agent teleoperation: same 50 scenes per task (layout/style, objects, initial state, "
                                       "randomized cameras, generative textures restored exactly), actions from LLM-written "
-                                      "scripted policies (Claude Opus subagents), arm + gripper only")}
+                                      "scripted policies (Claude Opus subagents), arm + gripper only"),
+        "mix": (("robocasa_human50_matched", "robocasa_agent50"), "human + agent teleoperation demos of the same 750 scenes "
+                "(1500 demos, equal weight), same recipe and step count as the single-source runs"),
+        "retimed": ("robocasa_agent50_retimed", "agent demos re-executed in the restored scenes with idle (all-zero arm) frames "
+                    "removed and the stop-free path resampled to the human demo length (retime.py; fallbacks per scene logged)")}
 
 
-def data_stats(name):
+def data_stats(names):
     eps = frames = 0
-    for p in (DS / name).glob("v0.1/single_stage/*/*/*/lerobot/meta/info.json"):
+    for p in (q for n in ([names] if isinstance(names, str) else names) for q in (DS / n).glob("v0.1/single_stage/*/*/*/lerobot/meta/info.json")):
         i = json.loads(p.read_text()); eps += i["total_episodes"]; frames += i["total_frames"]
     return eps, frames
 
@@ -65,9 +69,10 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--steps", type=int, default=30, help="run id suffix in thousands (agent_smolvla_<N>k)")
     ap.add_argument("--dry-run", action="store_true")
+    ap.add_argument("--upload", nargs="+", default=["human", "agent"], choices=list(DATA), help="runs to attach the eval to")
     a = ap.parse_args()
     res = {}
-    for kind in ("human", "agent"):
+    for kind in dict.fromkeys(["human", "agent", *a.upload]):
         run_id = f"{kind}_smolvla_{a.steps}k"
         rows, files = load_eval(CK / run_id)
         res[kind] = (run_id, rows, files)
@@ -80,8 +85,6 @@ def main():
     for c in hc:
         print(f"{'  ' + c:31s} {100 * hc[c]:6.1f}% {100 * ac[c]:6.1f}% {100 * (ac[c] - hc[c]):+6.1f}")
     print(f"{'AVERAGE':31s} {100 * hs:6.1f}% {100 * as_:6.1f}% {100 * (as_ - hs):+6.1f}")
-    if a.dry_run:
-        return
 
     import wandb
     from starVLA.training.trainer_utils import team_wandb as team
@@ -95,8 +98,15 @@ def main():
         os.environ["WANDB_API_KEY"] = env.get("WANDB_API_KEY") or env.get("WANDB_KEY")
     team.setup_team_wandb_env()
     api = wandb.Api(timeout=60)
-    other = {"human": as_, "agent": hs}
+    for k in res:
+        if k not in ("human", "agent"):
+            ks, kc = summarize(res[k][1])
+            print(f"{k:31s} {100 * ks:6.1f}%  " + "  ".join(f"{c} {100 * v:.1f}" for c, v in kc.items()))
+    if a.dry_run:
+        return
     for kind, (run_id, rows, files) in res.items():
+        if kind not in a.upload:
+            continue
         name = f"{BRANCH}_{run_id}"
         runs = [r for r in api.runs(f"{team.TEAM_WANDB_ENTITY}/{team.TEAM_WANDB_PROJECT}") if r.name == name and "failed" not in r.tags]
         assert len(runs) == 1, f"expected one active run named {name}, got {len(runs)}"
@@ -107,7 +117,7 @@ def main():
                             "eval_osmesa/num_episodes": sum(r[4] for r in rows),
                             **{f"eval_osmesa/category/{c}": v for c, v in cats.items()},
                             **{f"eval_osmesa/task/{r[0]}": r[2] for r in rows},
-                            "eval_osmesa/other_source_success_rate": other[kind],
+                            **{f"eval_osmesa/ref_{k}_success_rate": v for k, v in {"human": hs, "agent": as_}.items() if k != kind},
                             "data/source": DATA[kind][1], "data/num_episodes": eps, "data/num_frames": frames})
         run.log({"eval_osmesa/table": wandb.Table(columns=["task", "category", "success_rate", "num_success", "num_episodes"], data=rows)})
         art = wandb.Artifact(f"eval_results_{run_id}", type="eval_results", description=f"raw evaluation result JSONs of {name}")
@@ -116,7 +126,7 @@ def main():
         run.log_artifact(art, aliases=["latest"])
         tags = set(runs[0].tags) | {"robocasa_agent", f"data_{kind}", "smolvla"}
         run.tags = tuple(sorted(tags))
-        run.notes = f"{DATA[kind][1]}. {eps} episodes / {frames} frames, 15 tasks x 50. Eval: {PROTOCOL}."
+        run.notes = f"{DATA[kind][1]}. {eps} episodes / {frames} frames, 15 tasks x {50 * (2 if kind == 'mix' else 1)}. Eval: {PROTOCOL}."
         url = run.url
         run.finish()
         print(f"{name}: {100 * sr:.1f}% -> {url}")

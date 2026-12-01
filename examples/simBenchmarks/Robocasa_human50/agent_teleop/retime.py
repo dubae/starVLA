@@ -35,7 +35,7 @@ from examples.simBenchmarks.Robocasa_human50.human50_tasks import HDF5_FILENAME,
 OUT_RAW = S.AGENT_RAW.parent / "robocasa_agent50_retimed_raw"
 
 
-def make_plan(actions, eef_pos, eef_quat, target_len, grip_lead=10):
+def make_plan(actions, eef_pos, eef_quat, target_len, grip_lead=10, keep_grip_wait=False):
     """Stop-free eef path of one agent demo resampled to `target_len` steps.
 
     Returns (pos[L,3], quat[L,4], grip[L], ff[L,6], info): target pose after each new step, gripper
@@ -45,6 +45,13 @@ def make_plan(actions, eef_pos, eef_quat, target_len, grip_lead=10):
     fingers close/open while the arm finishes its approach instead of during a stop."""
     n = len(actions)
     moving = np.abs(actions[:, :6]).max(1) > 0
+    if keep_grip_wait:  # last resort: keep the idle frames in which the gripper switches (arm holds its pose)
+        last = None
+        for i in range(n):
+            if moving[i]:
+                last = actions[i, 6]
+            elif last is not None and actions[i, 6] != last:
+                moving[i] = True
     idx = np.flatnonzero(moving)
     if len(idx) == 0:  # the agent succeeded without moving the arm: hold the start pose until success
         z = np.zeros((target_len, 6))
@@ -91,6 +98,26 @@ class TrackPolicy:
             self._servo(api, self.pos[-1], self.quat[-1], self.grip[-1], np.zeros(6))
 
 
+class ReplayPolicy:
+    """Last resort (mode 2): open-loop replay of the agent's own non-idle commands, no retiming."""
+
+    def __init__(self, actions):
+        self.actions = actions[np.abs(actions[:, :6]).max(1) > 0]
+
+    def run(self, api):
+        for a in self.actions:
+            if api.done:
+                return
+            api.step(a[:3], a[3:6], a[6])
+        p, q = api.eef_pos(), api.eef_quat()  # then hold the final pose (P servo) briefly, like TrackPolicy's tail
+        for _ in range(20):
+            if api.done:
+                return
+            api.step(0.5 * api.world_to_base(p - api.eef_pos()) / POS_SCALE,
+                     0.5 * api.world_to_base((R.from_quat(q) * R.from_quat(api.eef_quat()).inv()).as_rotvec()) / ROT_SCALE,
+                     self.actions[-1, 6])
+
+
 def load_agent(task):
     import h5py
 
@@ -116,22 +143,22 @@ def _worker(args):
         t0 = time.time()
         n_mov = int((np.abs(agent[demo][0][:, :6]).max(1) > 0).sum())
         tried = set()
-        for att, (g, ld, fl, cl) in enumerate(variants):  # first variant that reaches success
+        for att, (g, ld, fl, cl, kg) in enumerate(variants):  # first variant that reaches success
             # fl > 0: fallback for scenes where the agent's stop-free path is longer than the human demo and
             # compressing it to the human length saturates the commands; never compress below fl * n_moving
             tlen = max(d.human_len, int(np.ceil(fl * n_mov)))
             if cl > 0:  # last-resort fallback for scenes that fail when slowed down: stretch at most cl * n_moving
                 tlen = min(tlen, max(1, int(np.ceil(cl * n_mov))))
-            if (g, ld, tlen) in tried:  # deterministic sim: same plan + gain = same outcome
+            if (g, ld, tlen, kg) in tried:  # deterministic sim: same plan + gain = same outcome
                 continue
-            tried.add((g, ld, tlen))
-            plan = make_plan(*agent[demo], target_len=tlen, grip_lead=ld)
+            tried.add((g, ld, tlen, kg))
+            plan = make_plan(*agent[demo], target_len=tlen, grip_lead=ld, keep_grip_wait=bool(kg))
             S.restore(env, d, tex)
             rec = Recorder(images=record)
             api = RobotAPI(env, horizon=horizon, recorder=rec)
             err = None
             try:
-                TrackPolicy(plan, g, tail).run(api)
+                (ReplayPolicy(agent[demo][0]) if kg == 2 else TrackPolicy(plan, g, tail)).run(api)
             except EpisodeDone:
                 err = "horizon"
             except Exception:
@@ -141,7 +168,7 @@ def _worker(args):
         acts = np.stack(rec.actions) if rec.actions else np.zeros((0, 12))
         zero = int((np.abs(acts[:, :6]).max(1) == 0).sum()) if len(acts) else 0
         r = dict(demo=demo, success=api.done, success_t=api.success_t, steps=api.t, human_steps=d.human_len,
-                 zero_frames=zero, err=err, sec=round(time.time() - t0, 1), attempt=att, gain=g, grip_lead=ld, len_floor=fl, len_ceil=cl, target_len=tlen,
+                 zero_frames=zero, err=err, sec=round(time.time() - t0, 1), attempt=att, gain=g, grip_lead=ld, len_floor=fl, len_ceil=cl, keep_grip_wait=int(kg), target_len=tlen,
                  noise=0.0, **plan[4])
         if record and api.done:
             ep = dict(d.ep_meta)
@@ -156,7 +183,7 @@ def _worker(args):
 
 def _variant(v):
     x = v.split(":")
-    return float(x[0]), int(x[1]), float(x[2]) if len(x) > 2 else 0.0, float(x[3]) if len(x) > 3 else 0.0
+    return float(x[0]), int(x[1]), float(x[2]) if len(x) > 2 else 0.0, float(x[3]) if len(x) > 3 else 0.0, int(x[4]) if len(x) > 4 else 0
 
 
 def main():
