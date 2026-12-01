@@ -105,10 +105,19 @@ def dataset_image(obs_img: np.ndarray) -> np.ndarray:
     return np.ascontiguousarray(obs_img[::-1])
 
 
-def texture_index_file(task: str) -> Path:
-    return AGENT_RAW / "scene_index" / f"{task}.json"
+def texture_index_dir(task: str) -> Path:
+    return AGENT_RAW / "scene_index" / task
+
+
+def save_texture_result(task: str, demo: str, r: dict) -> None:
+    d = texture_index_dir(task)
+    d.mkdir(parents=True, exist_ok=True)
+    tmp = d / f".{demo}.json.tmp"
+    tmp.write_text(json.dumps(r))
+    tmp.replace(d / f"{demo}.json")
 
 
 def load_texture_index(task: str) -> dict:
-    p = texture_index_file(task)
-    return json.loads(p.read_text()) if p.exists() else {}
+    """{demo: {"tex": ind, "err": .., "err2": .., "verify": ..}} from scene_index/<task>/<demo>.json."""
+    d = texture_index_dir(task)
+    return {p.stem: json.loads(p.read_text()) for p in sorted(d.glob("demo_*.json"))} if d.is_dir() else {}

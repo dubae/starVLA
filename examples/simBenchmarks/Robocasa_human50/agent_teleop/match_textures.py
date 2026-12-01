@@ -10,7 +10,7 @@ The winner is then verified with a full restore (recompiled XML).
     MUJOCO_GL=egl python -m examples.simBenchmarks.Robocasa_human50.agent_teleop.match_textures \
         --tasks OpenDrawer --workers 8
 
-Writes `<AGENT50_RAW>/scene_index/<Task>.json`: {demo: {"tex": ind, "err": e, "err2": second, "verify": e_full}}.
+Writes `<AGENT50_RAW>/scene_index/<Task>/<demo>.json`: {"tex": ind, "err": e, "err2": second, "verify": e_full}.
 """
 from __future__ import annotations
 
@@ -93,16 +93,20 @@ def match_demo(env, task: str, demo: str) -> dict:
 
 
 def _worker(args):
+    """Matches its demos and writes one JSON per demo, so a crashed worker loses only its current demo."""
     task, demos, gpu = args
     os.environ.setdefault("MUJOCO_EGL_DEVICE_ID", str(gpu))
     env = S.make_env(task)
-    out = {}
     for demo in demos:
         t0 = time.time()
-        out[demo] = match_demo(env, task, demo)
-        print(task, demo, out[demo], f"{time.time() - t0:.0f}s", flush=True)
+        try:
+            r = match_demo(env, task, demo)
+        except Exception as exc:  # noqa: BLE001  (report, keep going)
+            print(task, demo, "FAILED", repr(exc)[:200], flush=True)
+            continue
+        S.save_texture_result(task, demo, r)
+        print(task, demo, r, f"{time.time() - t0:.0f}s", flush=True)
     env.close()
-    return out
 
 
 def main():
@@ -110,29 +114,24 @@ def main():
     ap.add_argument("--tasks", nargs="+", default=S.POC_TASKS)
     ap.add_argument("--demos", nargs="*", default=None, help="subset (default: all Human-50 demos)")
     ap.add_argument("--workers", type=int, default=8)
+    ap.add_argument("--demos-per-job", type=int, default=4)
     ap.add_argument("--gpus", default="0,1")
     ap.add_argument("--overwrite", action="store_true")
     a = ap.parse_args()
     gpus = [int(g) for g in a.gpus.split(",")]
-    jobs, todo = [], {}
+    jobs = []
     for task in a.tasks:
         done = {} if a.overwrite else S.load_texture_index(task)
         demos = [x for x in (a.demos or S.human_demos(task)) if x not in done]
-        todo[task] = done
-        n = max(1, min(a.workers, len(demos)))
-        for i in range(n):
-            if demos[i::n]:
-                jobs.append((task, demos[i::n], gpus[len(jobs) % len(gpus)]))
-    ctx = mp.get_context("spawn")
-    with ctx.Pool(a.workers, maxtasksperchild=1) as pool:
-        for (task, _, _), res in zip(jobs, pool.imap(_worker, jobs)):
-            todo[task].update(res)
-            p = S.texture_index_file(task)
-            p.parent.mkdir(parents=True, exist_ok=True)
-            p.write_text(json.dumps(dict(sorted(todo[task].items(), key=lambda kv: int(kv[0].split("_")[1]))), indent=1))
+        for i in range(0, len(demos), a.demos_per_job):
+            jobs.append((task, demos[i:i + a.demos_per_job], gpus[len(jobs) % len(gpus)]))
+    print(f"{len(jobs)} jobs", flush=True)
+    with mp.get_context("spawn").Pool(a.workers, maxtasksperchild=1) as pool:
+        for _ in pool.imap_unordered(_worker, jobs):
+            pass
     for task in a.tasks:
-        v = [r["verify"] for r in todo[task].values()]
-        print(f"[{task}] {len(v)} demos, verify err mean {np.mean(v):.2f} max {np.max(v):.2f}")
+        v = [r["verify"] for r in S.load_texture_index(task).values()]
+        print(f"[{task}] {len(v)} demos, verify err mean {np.mean(v):.2f} max {np.max(v):.2f}" if v else f"[{task}] 0 demos")
 
 
 if __name__ == "__main__":

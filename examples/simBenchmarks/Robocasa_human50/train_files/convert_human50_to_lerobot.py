@@ -130,7 +130,8 @@ def build_info(num_episodes: int, num_frames: int, num_tasks: int, image_hw: tup
     }
 
 
-def convert_task(task: str, raw_root: Path, out_root: Path, filter_key: str, crf: int, overwrite: bool) -> str:
+def convert_task(task: str, raw_root: Path, out_root: Path, filter_key: str, crf: int, overwrite: bool,
+                 keep: list[str] | None = None) -> str:
     human_path, _ = HUMAN50_TASKS[task]
     hdf5_path = raw_root / human_path / HDF5_FILENAME
     out_dir = out_root / human_path / "lerobot"
@@ -144,6 +145,11 @@ def convert_task(task: str, raw_root: Path, out_root: Path, filter_key: str, crf
 
     with h5py.File(hdf5_path, "r") as f:
         demos = sorted((d.decode() for d in f["mask"][filter_key][:]), key=_demo_sort_key)
+        if keep is not None:  # restrict to a demo subset (exp/robocasa_agent: scenes both sources solved)
+            missing = sorted(set(keep) - set(demos))
+            if missing:
+                raise ValueError(f"[{task}] --demos-json lists demos not in mask {filter_key}: {missing}")
+            demos = [d for d in demos if d in set(keep)]
         env_args = json.loads(f["data"].attrs["env_args"])
 
         task_to_index: dict[str, int] = {}
@@ -215,11 +221,15 @@ def main() -> None:
     parser.add_argument("--crf", type=int, default=18, help="H.264 CRF (lower = higher quality)")
     parser.add_argument("--num-workers", type=int, default=8)
     parser.add_argument("--overwrite", action="store_true")
+    parser.add_argument("--demos-json", type=Path, default=None,
+                        help="optional {task: [demo, ...]} restricting each task to these demos")
     args = parser.parse_args()
+    keep = json.loads(args.demos_json.read_text()) if args.demos_json else {}
 
     with ProcessPoolExecutor(max_workers=args.num_workers) as pool:
         futures = {
-            pool.submit(convert_task, t, args.raw_root, args.out_root, args.filter_key, args.crf, args.overwrite): t
+            pool.submit(convert_task, t, args.raw_root, args.out_root, args.filter_key, args.crf, args.overwrite,
+                        keep.get(t) if args.demos_json else None): t
             for t in args.tasks
         }
         failed = []
