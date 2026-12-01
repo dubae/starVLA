@@ -16,6 +16,7 @@ StarVLA-specific glue:
 """
 
 from __future__ import annotations
+import os
 
 import math
 from dataclasses import dataclass, field
@@ -405,6 +406,10 @@ class SmolVLA(baseframework):
         num_steps = int(num_steps or self.num_steps)
         if noise is None:
             noise = torch.randn(bsize, self.chunk_size, self.max_action_dim, dtype=torch.float32, device=device)
+            # analysis-only: STARVLA_FLOW_NOISE_SCALE=0 -> deterministic sampling from the mean of the prior
+            scale = os.environ.get("STARVLA_FLOW_NOISE_SCALE")
+            if scale is not None:
+                noise = noise * float(scale)
 
         prefix_embs, prefix_pad_masks, prefix_att_masks = self.embed_prefix(
             images, img_masks, lang_tokens, lang_masks, state

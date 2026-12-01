@@ -141,7 +141,11 @@ class LazyCameras:
         return lazy_sensor
 
 
-def run_episode(env, policy: PolicyWarper, horizon: int, video_frames: Optional[list], render_every_step: bool = False) -> dict:
+DEADZONE = float(os.environ.get("STARVLA_DEADZONE", "0"))
+
+
+def run_episode(env, policy: PolicyWarper, horizon: int, video_frames: Optional[list], render_every_step: bool = False,
+                traj: Optional[dict] = None) -> dict:
     t_reset = time.perf_counter()
     env.unset_ep_meta()  # sample a fresh scene (as robomimic's rollout does)
     obs = env.reset()
@@ -161,7 +165,16 @@ def run_episode(env, policy: PolicyWarper, horizon: int, video_frames: Optional[
         if cams is not None:
             cams.step, cams.on = steps, len(queue) == 1  # render only on the step before the next query
         t = time.perf_counter()
-        obs, _, _, _ = env.step(queue.pop(0))
+        act = queue.pop(0)
+        if DEADZONE > 0:  # analysis-only: snap small arm commands to exactly 0 (teleop deadzone)
+            act = np.array(act, dtype=np.float64)
+            arm = act[:6]
+            arm[np.abs(arm) < DEADZONE] = 0.0
+        if traj is not None:  # STARVLA_LOG_TRAJ=1: executed action + eef pose per step (analysis only)
+            traj["action"].append(np.asarray(act, dtype=np.float32))
+            traj["eef_pos"].append(np.asarray(obs["robot0_eef_pos"], dtype=np.float32))
+            traj["new_chunk"].append(n_queries)
+        obs, _, _, _ = env.step(act)
         t_sim += time.perf_counter() - t
         if video_frames is not None:
             video_frames.append(np.concatenate(policy.upright_images(obs), axis=1))
@@ -217,7 +230,12 @@ def main(args: Args) -> None:
     episodes, t0 = [], time.time()
     for ep in ep_ids:
         frames = [] if ep < args.n_video_episodes else None
-        result = run_episode(env, policy, horizon, frames, args.render_every_step)
+        traj = dict(action=[], eef_pos=[], new_chunk=[]) if os.environ.get("STARVLA_LOG_TRAJ") == "1" else None
+        result = run_episode(env, policy, horizon, frames, args.render_every_step, traj)
+        if traj is not None:
+            (out_dir / "traj").mkdir(parents=True, exist_ok=True)
+            np.savez_compressed(out_dir / "traj" / f"{args.task}_ep{ep:03d}.npz", success=result["success"],
+                                **{k: np.asarray(v) for k, v in traj.items()})
         result["episode"] = ep
         episodes.append(result)
         if frames:

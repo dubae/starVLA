@@ -10,17 +10,17 @@ mark() { echo "$1 $(date -Iseconds)" >> $L/times.txt; }
 TASKS=$(/mnt/nvme/duhoekim/envs/starVLA/bin/python -c "from examples.simBenchmarks.Robocasa_human50.human50_tasks import AGENT_POC_TASKS as T; print(' '.join(T))")
 export OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 NUMEXPR_NUM_THREADS=1
 if [[ ! -f playground/Checkpoints/$RUN/final_model/pytorch_model.pt ]]; then
-  mark "train_${K}_start"
-  WANDB_MODE=online bash examples/simBenchmarks/Robocasa_human50/agent_teleop/train.sh $G $K $RUN $STEPS 10000 > $L/train_${K}.log 2>&1
-  mark "train_${K}_end(exit=$?)"
+  mark "train_${K}${TAG:-}_start"
+  WANDB_MODE=online bash examples/simBenchmarks/Robocasa_human50/agent_teleop/train.sh $G $K $RUN $STEPS 10000 ${TRAIN_EXTRA:-} > $L/train_${K}${TAG:-}.log 2>&1
+  mark "train_${K}${TAG:-}_end(exit=$?)"
 fi
 CKPT=playground/Checkpoints/$RUN/final_model/pytorch_model.pt
 [[ -f $CKPT ]] || { mark "MISSING_$CKPT"; exit 1; }
-mark "eval_${K}_start"
+mark "eval_${K}${TAG:-}_start"
 MUJOCO_GL=osmesa PYOPENGL_PLATFORM=osmesa LP_NUM_THREADS=1 CKPT=$CKPT OUT_DIR=${CKPT%.*}.eval/robocasa_human50_osmesa \
 EVAL_TASKS="$TASKS" SERVER_GPU_IDS=$G RENDER_GPU_IDS=$G SERVERS_PER_GPU=4 BASE_PORT=$((6100 + 100 * G)) EPISODE_SHARDS=2 \
 CLIENT_THREADS=1 SERVER_THREADS=8 N_EPISODES=50 N_ACT=50 SEED=0 MAX_PARALLEL=${MAX_PARALLEL:-24} \
 CLIENT_ARGS="--args.n-video-episodes 1" STARVLA_PYTHON=/mnt/nvme/duhoekim/envs/starVLA/bin/python ROBOCASA_PYTHON=/mnt/nvme/duhoekim/envs/robocasa/bin/python \
-  bash examples/simBenchmarks/Robocasa_human50/eval_files/run_eval.sh all > $L/eval_${K}.log 2>&1
-mark "eval_${K}_end(exit=$?)"
-mark "${K^^}_DONE"
+  bash examples/simBenchmarks/Robocasa_human50/eval_files/run_eval.sh all > $L/eval_${K}${TAG:-}.log 2>&1
+mark "eval_${K}${TAG:-}_end(exit=$?)"
+mark "${K^^}${TAG:-}_DONE"
