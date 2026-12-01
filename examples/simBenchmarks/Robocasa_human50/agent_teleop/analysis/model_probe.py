@@ -26,7 +26,7 @@ from examples.simBenchmarks.Robocasa_human50.human50_tasks import AGENT_POC_TASK
 
 REPO = Path(__file__).resolve().parents[5]
 SOURCES = {"human": "robocasa_human50_matched", "agent": "robocasa_agent50", "retimed": "robocasa_agent50_retimed",
-           "mix": "robocasa_mix50"}  # mix: the mix run's own 30 datasets (human/ + agent/), labelled per frame
+           "mix": "robocasa_mix50", "human_lp5": "robocasa_human50_lp5"}  # mix: the mix run's own 30 datasets (human/ + agent/), labelled per frame
 OUT = Path("/mnt/nvme/duhoekim/logs/robocasa_agent/analysis")
 D = 7  # arm (6) + gripper (1)
 TGRID = [0.05, 0.2, 0.4, 0.6, 0.8, 0.95]
