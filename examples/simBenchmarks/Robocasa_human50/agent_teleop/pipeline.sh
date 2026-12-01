@@ -17,7 +17,7 @@ export OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 NUMEXPR_NUM_TH
 STEPS=${STEPS:-30000}; SAVE=${SAVE:-10000}
 DS=playground/Datasets; AGENT_RAW=$DS/robocasa_agent50_raw
 TASKS=$($RP -c "from examples.simBenchmarks.Robocasa_human50.human50_tasks import AGENT_POC_TASKS as T; print(' '.join(T))" 2>/dev/null | tail -1)
-RUNS=(human_smolvla_${STEPS} agent_smolvla_${STEPS}); KINDS=(human agent)
+RUNS=(human_smolvla_$((STEPS / 1000))k agent_smolvla_$((STEPS / 1000))k); KINDS=(human agent)
 ts() { TZ=Asia/Seoul date +"%Y-%m-%dT%H:%M:%S%z"; }
 mark() { echo "$1 $(ts)" | tee -a $L/times.txt; }
 mark "pipeline_start tasks=[$TASKS]"
@@ -33,7 +33,7 @@ if [[ "${SKIP_COLLECT:-0}" != "1" ]]; then
   for t in $TASKS; do
     out=$($RP -c "from examples.simBenchmarks.Robocasa_human50.agent_teleop import scene as S; from examples.simBenchmarks.Robocasa_human50.human50_tasks import HUMAN50_TASKS as H, HDF5_FILENAME as F; print(S.AGENT_RAW / H['$t'][0] / F)" 2>/dev/null | tail -1)
     [[ -f $out ]] && { echo "[collect] $t exists"; continue; }
-    MUJOCO_GL=egl $RP -m examples.simBenchmarks.Robocasa_human50.agent_teleop.collect --task $t --workers ${COLLECT_WORKERS:-20} --attempts 3 --gpus ${COLLECT_GPUS:-1} \
+    MUJOCO_GL=egl $RP -m examples.simBenchmarks.Robocasa_human50.agent_teleop.collect --task $t --workers ${COLLECT_WORKERS:-20} --attempts ${COLLECT_ATTEMPTS:-10} --gpus ${COLLECT_GPUS:-1} \
       > $L/collect_$t.log 2>&1
     mark "collect_${t}(exit=$?) $(grep -E '^\[' $L/collect_$t.log | tail -1)"
   done
@@ -52,11 +52,15 @@ for t in "$TASKS".split():
     print(t, len(keep[t]))
 (S.AGENT_RAW / "matched_demos.json").write_text(json.dumps(keep, indent=1))
 EOF
-mark "matched_demos $(python3 -c "import json; d=json.load(open('$AGENT_RAW/matched_demos.json')); print(sum(map(len, d.values())), 'demos')")"
+mark "matched_demos $(python3 -c "import json; d=json.load(open('$AGENT_RAW/matched_demos.json')); print(sum(map(len, d.values())), 'demos', {t: len(v) for t, v in d.items() if len(v) < 50})")"
+# every task must have all 50 Human-50 scenes (same count and scenes as Human-50); ALLOW_PARTIAL=1 overrides
+if [[ "${ALLOW_PARTIAL:-0}" != "1" ]] && ! python3 -c "import json,sys; d=json.load(open('$AGENT_RAW/matched_demos.json')); sys.exit(any(len(v) < 50 for v in d.values()))"; then
+  mark "INCOMPLETE_TASKS -> stop before conversion/training"; exit 1
+fi
 for src in agent human; do
   if [[ $src == agent ]]; then raw=$AGENT_RAW; out=$DS/robocasa_agent50; else raw=$DS/robocasa_human50_raw; out=$DS/robocasa_human50_matched; fi
   $RP -m examples.simBenchmarks.Robocasa_human50.train_files.convert_human50_to_lerobot --raw-root $raw --out-root $out \
-    --tasks $TASKS --demos-json $AGENT_RAW/matched_demos.json --num-workers 15 > $L/convert_$src.log 2>&1
+    --tasks $TASKS --demos-json $AGENT_RAW/matched_demos.json --num-workers 15 --overwrite > $L/convert_$src.log 2>&1
   mark "convert_${src}(exit=$?)"
 done
 
