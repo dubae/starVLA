@@ -110,8 +110,16 @@ def _worker(args):
         d = S.Demo(task, demo)
         tex = tex_index.get(demo, {}).get("tex") if record else None
         t0 = time.time()
-        for att, (g, ld) in enumerate(variants):  # first variant that reaches success
-            plan = make_plan(*agent[demo], target_len=d.human_len, grip_lead=ld)
+        n_mov = int((np.abs(agent[demo][0][:, :6]).max(1) > 0).sum())
+        tried = set()
+        for att, (g, ld, fl) in enumerate(variants):  # first variant that reaches success
+            # fl > 0: fallback for scenes where the agent's stop-free path is longer than the human demo and
+            # compressing it to the human length saturates the commands; never compress below fl * n_moving
+            tlen = max(d.human_len, int(np.ceil(fl * n_mov)))
+            if (g, ld, tlen) in tried:  # deterministic sim: same plan + gain = same outcome
+                continue
+            tried.add((g, ld, tlen))
+            plan = make_plan(*agent[demo], target_len=tlen, grip_lead=ld)
             S.restore(env, d, tex)
             rec = Recorder(images=record)
             api = RobotAPI(env, horizon=horizon, recorder=rec)
@@ -127,7 +135,7 @@ def _worker(args):
         acts = np.stack(rec.actions) if rec.actions else np.zeros((0, 12))
         zero = int((np.abs(acts[:, :6]).max(1) == 0).sum()) if len(acts) else 0
         r = dict(demo=demo, success=api.done, success_t=api.success_t, steps=api.t, human_steps=d.human_len,
-                 zero_frames=zero, err=err, sec=round(time.time() - t0, 1), attempt=att, gain=g, grip_lead=ld,
+                 zero_frames=zero, err=err, sec=round(time.time() - t0, 1), attempt=att, gain=g, grip_lead=ld, len_floor=fl, target_len=tlen,
                  noise=0.0, **plan[4])
         if record and api.done:
             ep = dict(d.ep_meta)
@@ -140,6 +148,11 @@ def _worker(args):
     return out
 
 
+def _variant(v):
+    x = v.split(":")
+    return float(x[0]), int(x[1]), float(x[2]) if len(x) > 2 else 0.0
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--task", required=True, choices=list(HUMAN50_TASKS))
@@ -148,14 +161,14 @@ def main():
     ap.add_argument("--workers", type=int, default=8)
     ap.add_argument("--gpus", default="1")
     ap.add_argument("--variants", default="0.5:10,0.5:15,0.5:6,1.0:10,0.3:10,1.0:15,0.5:20,1.0:6",
-                    help="(feedback gain:gripper lead) tried in order per scene until one succeeds")
+                    help="(feedback gain:gripper lead[:min length as a fraction of the agent's moving steps]) tried in order per scene until one succeeds")
     ap.add_argument("--tail", type=int, default=60)
     ap.add_argument("--append", action="store_true", help="merge the new successes into the existing output HDF5")
     a = ap.parse_args()
     demos = a.demos or S.human_demos(a.task)
     n = max(1, min(a.workers, len(demos)))
     gpus = [int(g) for g in a.gpus.split(",")]
-    jobs = [(a.task, demos[i::n], gpus[i % len(gpus)], not a.dev, [tuple(float(x) if i == 0 else int(x) for i, x in enumerate(v.split(':'))) for v in a.variants.split(',')], a.tail) for i in range(n)]
+    jobs = [(a.task, demos[i::n], gpus[i % len(gpus)], not a.dev, [_variant(v) for v in a.variants.split(',')], a.tail) for i in range(n)]
     t0 = time.time()
     with mp.get_context("spawn").Pool(n) as pool:
         results = [r for rs in pool.map(_worker, jobs) for r in rs]
