@@ -46,6 +46,10 @@ def make_plan(actions, eef_pos, eef_quat, target_len, grip_lead=10):
     n = len(actions)
     moving = np.abs(actions[:, :6]).max(1) > 0
     idx = np.flatnonzero(moving)
+    if len(idx) == 0:  # the agent succeeded without moving the arm: hold the start pose until success
+        z = np.zeros((target_len, 6))
+        return (np.repeat(eef_pos[:1], target_len, 0), np.repeat(eef_quat[:1], target_len, 0),
+                np.full(target_len, actions[0, 6]), z, dict(n_agent=int(n), n_moving=0, n_stop=int(n)))
     nxt = np.minimum(idx + 1, n - 1)  # pose reached after each moving step
     wp_pos = np.vstack([eef_pos[:1], eef_pos[nxt]])
     wp_quat = np.vstack([eef_quat[:1], eef_quat[nxt]])
@@ -112,10 +116,12 @@ def _worker(args):
         t0 = time.time()
         n_mov = int((np.abs(agent[demo][0][:, :6]).max(1) > 0).sum())
         tried = set()
-        for att, (g, ld, fl) in enumerate(variants):  # first variant that reaches success
+        for att, (g, ld, fl, cl) in enumerate(variants):  # first variant that reaches success
             # fl > 0: fallback for scenes where the agent's stop-free path is longer than the human demo and
             # compressing it to the human length saturates the commands; never compress below fl * n_moving
             tlen = max(d.human_len, int(np.ceil(fl * n_mov)))
+            if cl > 0:  # last-resort fallback for scenes that fail when slowed down: stretch at most cl * n_moving
+                tlen = min(tlen, max(1, int(np.ceil(cl * n_mov))))
             if (g, ld, tlen) in tried:  # deterministic sim: same plan + gain = same outcome
                 continue
             tried.add((g, ld, tlen))
@@ -135,7 +141,7 @@ def _worker(args):
         acts = np.stack(rec.actions) if rec.actions else np.zeros((0, 12))
         zero = int((np.abs(acts[:, :6]).max(1) == 0).sum()) if len(acts) else 0
         r = dict(demo=demo, success=api.done, success_t=api.success_t, steps=api.t, human_steps=d.human_len,
-                 zero_frames=zero, err=err, sec=round(time.time() - t0, 1), attempt=att, gain=g, grip_lead=ld, len_floor=fl, target_len=tlen,
+                 zero_frames=zero, err=err, sec=round(time.time() - t0, 1), attempt=att, gain=g, grip_lead=ld, len_floor=fl, len_ceil=cl, target_len=tlen,
                  noise=0.0, **plan[4])
         if record and api.done:
             ep = dict(d.ep_meta)
@@ -150,7 +156,7 @@ def _worker(args):
 
 def _variant(v):
     x = v.split(":")
-    return float(x[0]), int(x[1]), float(x[2]) if len(x) > 2 else 0.0
+    return float(x[0]), int(x[1]), float(x[2]) if len(x) > 2 else 0.0, float(x[3]) if len(x) > 3 else 0.0
 
 
 def main():
@@ -161,7 +167,7 @@ def main():
     ap.add_argument("--workers", type=int, default=8)
     ap.add_argument("--gpus", default="1")
     ap.add_argument("--variants", default="0.5:10,0.5:15,0.5:6,1.0:10,0.3:10,1.0:15,0.5:20,1.0:6",
-                    help="(feedback gain:gripper lead[:min length as a fraction of the agent's moving steps]) tried in order per scene until one succeeds")
+                    help="(feedback gain:gripper lead[:min length[:max length]], lengths as fractions of the agent's moving steps) tried in order per scene until one succeeds")
     ap.add_argument("--tail", type=int, default=60)
     ap.add_argument("--append", action="store_true", help="merge the new successes into the existing output HDF5")
     a = ap.parse_args()
