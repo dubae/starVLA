@@ -54,14 +54,24 @@ class Args:
     n_video_episodes: int = 1
 
 
+_WARNED_POSES: set = set()
+
+
 def _base_pose(env) -> None:
-    """The layout assumes the fixed LIBERO mount pose; fail loudly if a scene differs."""
+    """The layout subtracts the fixed constant LIBERO_BASE_POS from the world-frame eef position, both when
+    the data was converted and here, so the state matches training even where a scene mounts the robot
+    elsewhere (libero_spatial: base at (-0.66, 0, 0.912)). Log such scenes once instead of failing
+    (exp/libero_lowpass; the original check raised and made every libero_spatial client exit)."""
     sim, robot = env.env.sim, env.env.robots[0]
     bid = sim.model.body_name2id(robot.robot_model.root_body)
     pos, wxyz = sim.data.body_xpos[bid], sim.data.body_xquat[bid]
     xyzw = np.array([wxyz[1], wxyz[2], wxyz[3], wxyz[0]])
     if not (np.allclose(pos, LIBERO_BASE_POS, atol=1e-4) and np.allclose(xyzw, LIBERO_BASE_QUAT_XYZW, atol=1e-4)):
-        raise RuntimeError(f"robot base pose {pos}, {xyzw} differs from the training layout")
+        key = (tuple(np.round(pos, 3)), tuple(np.round(xyzw, 3)))
+        if key not in _WARNED_POSES:
+            _WARNED_POSES.add(key)
+            logging.warning(f"robot base pose {pos}, {xyzw} differs from LIBERO_BASE_POS; the state uses the "
+                            "same constant offset as the converted training data")
 
 
 def to_robocasa_obs(obs: dict) -> dict:
