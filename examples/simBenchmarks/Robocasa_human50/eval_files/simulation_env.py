@@ -142,6 +142,23 @@ class LazyCameras:
 
 
 DEADZONE = float(os.environ.get("STARVLA_DEADZONE", "0"))
+CHUNK_LPF_HZ = float(os.environ.get("STARVLA_CHUNK_LPF_HZ", "0"))  # analysis-only (exp/action_diffusability)
+CONTROL_HZ = 20.0
+
+
+def lowpass_chunk(chunk: np.ndarray, hz: float) -> np.ndarray:
+    """Zero the DCT-II (ortho) coefficients of the arm commands (dims 0:6) at or above `hz` along the chunk.
+
+    Coefficient k of an n-step chunk sits at k * CONTROL_HZ / (2 n) Hz (n = 50: 0.2 k Hz); k = 0 (the mean) is kept.
+    """
+    from scipy.fft import dct, idct
+    c = np.array(chunk, dtype=np.float64)
+    n = len(c)
+    k = np.arange(n) * CONTROL_HZ / (2 * n)
+    C = dct(c[:, :6], axis=0, norm="ortho")
+    C[k >= hz] = 0.0
+    c[:, :6] = np.clip(idct(C, axis=0, norm="ortho"), -1.0, 1.0)
+    return c
 
 
 def run_episode(env, policy: PolicyWarper, horizon: int, video_frames: Optional[list], render_every_step: bool = False,
@@ -160,6 +177,8 @@ def run_episode(env, policy: PolicyWarper, horizon: int, video_frames: Optional[
                 raise RuntimeError(f"stale camera images at step {steps} (last render at step {cams.rendered_step})")
             t = time.perf_counter()
             queue = list(policy.step(obs, instruction))
+            if CHUNK_LPF_HZ > 0:
+                queue = list(lowpass_chunk(np.stack(queue), CHUNK_LPF_HZ))
             t_policy += time.perf_counter() - t
             n_queries += 1
         if cams is not None:

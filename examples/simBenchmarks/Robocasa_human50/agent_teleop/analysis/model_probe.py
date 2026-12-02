@@ -28,7 +28,8 @@ from examples.simBenchmarks.Robocasa_human50.human50_tasks import AGENT_POC_TASK
 REPO = Path(__file__).resolve().parents[5]
 SOURCES = {"agent_hq": "robocasa_agent50_hq", "agent_hqdz": "robocasa_agent50_hqdz",  # exp/action_diffusability
            "human": "robocasa_human50_matched", "agent": "robocasa_agent50", "retimed": "robocasa_agent50_retimed",
-           "mix": "robocasa_mix50", "human_lp5": "robocasa_human50_lp5"}  # mix: the mix run's own 30 datasets (human/ + agent/), labelled per frame
+           "mix": "robocasa_mix50", "human_lp5": "robocasa_human50_lp5",  # mix: the mix run's own 30 datasets (human/ + agent/), labelled per frame
+           "human_heldout": "robocasa_human50_heldout_ts"}  # G2: held-out human demos read with the training normalization stats
 OUT = Path(os.environ.get("STARVLA_PROBE_OUT", "/mnt/nvme/duhoekim/logs/robocasa_agent/analysis"))
 D = 7  # arm (6) + gripper (1)
 TGRID = [0.05, 0.2, 0.4, 0.6, 0.8, 0.95]
