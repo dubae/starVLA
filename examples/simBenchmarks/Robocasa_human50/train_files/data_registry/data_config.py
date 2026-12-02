@@ -132,6 +132,8 @@ DATASET_NAMED_MIXTURES = {
     # human and the agent datasets (same relative paths under different data_root_dir).
     "robocasa_human50_non_pnp_chunk50": _entries((t for t in _tasks.HUMAN50_TASKS if t not in _PNP), _ROBOT_TAG_CHUNK50),
     "robocasa_agent_poc_chunk50": _entries(_tasks.AGENT_POC_TASKS, _ROBOT_TAG_CHUNK50),
+    # exp/action_diffusability chunk-16 rerun: same tasks, 16-step chunks (framework.action_model.action_horizon: 16)
+    "robocasa_agent_poc_chunk16": _entries(_tasks.AGENT_POC_TASKS),
     # human + agent demos of the same scenes (data_root_dir with human/ and agent/ subtrees), equal weight per dataset
     "robocasa_agent_poc_mix_chunk50": [(f"{src}/{rel}", w, tag) for src in ("human", "agent")
                                        for rel, w, tag in _entries(_tasks.AGENT_POC_TASKS, _ROBOT_TAG_CHUNK50)],
