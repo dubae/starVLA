@@ -112,3 +112,7 @@ ACTION_LAYOUT = [
 def lerobot_relpath(task: str) -> str:
     """LeRobot dataset path relative to the StarVLA ``data_root_dir``."""
     return f"{HUMAN50_TASKS[task][0]}/lerobot"
+
+# exp/robocasa_agent PoC task set (human vs. agent teleoperation): non-PnP tasks whose agent
+# policy reached the collection target. CoffeeSetupMug is excluded (agent policy 12/50).
+AGENT_POC_TASKS = [t for t in HUMAN50_TASKS if not t.startswith("PnP") and t not in ("CoffeeSetupMug",)]

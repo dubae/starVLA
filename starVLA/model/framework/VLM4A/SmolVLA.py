@@ -16,6 +16,7 @@ StarVLA-specific glue:
 """
 
 from __future__ import annotations
+import os
 
 import math
 from dataclasses import dataclass, field
@@ -369,7 +370,10 @@ class SmolVLA(baseframework):
         return self.action_out_proj(suffix_out.to(self.action_out_proj.weight.dtype)).float()
 
     def sample_time(self, bsize, device):
-        beta = torch.distributions.Beta(torch.tensor(1.5), torch.tensor(1.0))
+        # exp/action_diffusability (E4): STARVLA_TIME_BETA="a,b" replaces the Beta(1.5, 1) training-time
+        # distribution (t=1 is noise, so the default under-samples the near-data end: P(t<0.1) = 3%).
+        a, b = (float(x) for x in os.environ.get("STARVLA_TIME_BETA", "1.5,1.0").split(","))
+        beta = torch.distributions.Beta(torch.tensor(a), torch.tensor(b))
         return (beta.sample((bsize,)) * 0.999 + 0.001).to(device=device, dtype=torch.float32)
 
     def compute_flow_loss(self, images, img_masks, lang_tokens, lang_masks, state, actions, noise=None, time=None):
@@ -405,6 +409,10 @@ class SmolVLA(baseframework):
         num_steps = int(num_steps or self.num_steps)
         if noise is None:
             noise = torch.randn(bsize, self.chunk_size, self.max_action_dim, dtype=torch.float32, device=device)
+            # analysis-only: STARVLA_FLOW_NOISE_SCALE=0 -> deterministic sampling from the mean of the prior
+            scale = os.environ.get("STARVLA_FLOW_NOISE_SCALE")
+            if scale is not None:
+                noise = noise * float(scale)
 
         prefix_embs, prefix_pad_masks, prefix_att_masks = self.embed_prefix(
             images, img_masks, lang_tokens, lang_masks, state

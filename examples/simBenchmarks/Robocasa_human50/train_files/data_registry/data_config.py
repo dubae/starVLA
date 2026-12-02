@@ -15,11 +15,14 @@ RoboCasa365 checkpoints.
 """
 
 import importlib.util
+import os
 from pathlib import Path
+
+import torch
 
 from starVLA.dataloader.gr00t_lerobot.datasets import ModalityConfig
 from starVLA.dataloader.gr00t_lerobot.embodiment_tags import EmbodimentTag
-from starVLA.dataloader.gr00t_lerobot.transform.base import ComposedModalityTransform
+from starVLA.dataloader.gr00t_lerobot.transform.base import ComposedModalityTransform, ModalityTransform
 from starVLA.dataloader.gr00t_lerobot.transform.state_action import (
     StateActionSinCosTransform,
     StateActionToTensor,
@@ -31,6 +34,33 @@ _TASKS_FILE = Path(__file__).resolve().parents[2] / "human50_tasks.py"
 _spec = importlib.util.spec_from_file_location("_robocasa_human50_tasks", _TASKS_FILE)
 _tasks = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(_tasks)
+
+
+# exp/action_diffusability: SpaceMouse lattice of the Human-50 arm commands (raw env.step units).
+# Position commands are multiples of 1/140, rotation commands multiples of 1/350 (clipped to [-1, 1]).
+HUMAN_LATTICE = {"action.end_effector_position": 1.0 / 140, "action.end_effector_rotation": 1.0 / 350}
+
+
+class ActionDequantize(ModalityTransform):
+    """Uniform dequantization of lattice-valued arm commands (training only, fresh noise per sample).
+
+    Adds U(-w*q/2, w*q/2) to every arm command (q = lattice step, w = ``width``), so the exact zeros and
+    the lattice become a continuous density with the same cell means. Runs on raw values, before
+    min-max normalization. Enabled by STARVLA_DEQUANT=<width> (exp/action_diffusability, E2).
+    """
+
+    lattice: dict[str, float]
+    width: float = 1.0
+
+    def apply(self, data):
+        if not self.training:
+            return data
+        for key in self.apply_to:
+            if key in data:
+                x = data[key]
+                q = self.lattice[key] * self.width
+                data[key] = (x + (torch.rand(x.shape, dtype=x.dtype) - 0.5) * q).clamp(-1.0, 1.0)
+        return data
 
 
 class PandaOmronRoboCasaHuman50DataConfig:
@@ -61,6 +91,8 @@ class PandaOmronRoboCasaHuman50DataConfig:
             StateActionToTensor(apply_to=self.state_keys),
             StateActionSinCosTransform(apply_to=self.state_keys),
             StateActionToTensor(apply_to=self.action_keys),
+            *([ActionDequantize(apply_to=list(HUMAN_LATTICE), lattice=HUMAN_LATTICE,
+                                width=float(os.environ["STARVLA_DEQUANT"]))] if os.environ.get("STARVLA_DEQUANT") else []),
             StateActionTransform(
                 apply_to=self.action_keys,
                 normalization_modes={key: "min_max" for key in self.action_keys},
@@ -96,6 +128,13 @@ DATASET_NAMED_MIXTURES = {
     "robocasa_human50_all_chunk50": _entries(_tasks.HUMAN50_TASKS, _ROBOT_TAG_CHUNK50),
     "robocasa_human50_pnp": _entries(_PNP),
     "robocasa_human50_non_pnp": _entries(t for t in _tasks.HUMAN50_TASKS if t not in _PNP),
+    # exp/robocasa_agent: the 16 non-PnP tasks with 50-step chunks. The same mixture serves the
+    # human and the agent datasets (same relative paths under different data_root_dir).
+    "robocasa_human50_non_pnp_chunk50": _entries((t for t in _tasks.HUMAN50_TASKS if t not in _PNP), _ROBOT_TAG_CHUNK50),
+    "robocasa_agent_poc_chunk50": _entries(_tasks.AGENT_POC_TASKS, _ROBOT_TAG_CHUNK50),
+    # human + agent demos of the same scenes (data_root_dir with human/ and agent/ subtrees), equal weight per dataset
+    "robocasa_agent_poc_mix_chunk50": [(f"{src}/{rel}", w, tag) for src in ("human", "agent")
+                                       for rel, w, tag in _entries(_tasks.AGENT_POC_TASKS, _ROBOT_TAG_CHUNK50)],
     # Single-task mixtures, e.g. ``robocasa_human50_OpenDrawer`` (smoke tests / per-task baselines).
     **{f"robocasa_human50_{t}": _entries([t]) for t in _tasks.HUMAN50_TASKS},
 }

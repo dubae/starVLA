@@ -127,6 +127,8 @@ case "${1:-}" in
     CLIENT_JOBS=()  # "task shard_id num_shards"
     for th in "${TASKS[@]}"; do
       task=${th%%:*}; horizon=${th##*:}
+      # EVAL_TASKS: optional space-separated subset (e.g. the 16 non-PnP tasks of exp/robocasa_agent)
+      if [[ -n "${EVAL_TASKS:-}" && " ${EVAL_TASKS} " != *" ${task} "* ]]; then continue; fi
       if [[ -f "${OUT_DIR}/${task}.json" && "${OVERWRITE:-0}" != "1" ]]; then
         echo "[human50] ${task}: result exists, skipping"; continue
       fi
