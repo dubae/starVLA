@@ -9,6 +9,7 @@
 #   human_tunif    human data, training t ~ U(0,1) instead of Beta(1.5,1) (E4, STARVLA_TIME_BETA=1,1)
 #   agent_hqdz     agent data on the human lattice + human-matched deadzone, info kept by error feedback (E1)
 #   agent_hq       agent data on the human lattice only (E1 decomposition)
+#   human_ep3/ep6  human data, arm commands DCT low-passed per episode at 3 / 6 Hz (make_dct_lp_dataset.py)
 set -uo pipefail
 cd "$(git rev-parse --show-toplevel)"
 [[ "$(git branch --show-current)" == "exp/action_diffusability" ]] || { echo "wrong branch"; exit 1; }
@@ -26,6 +27,8 @@ case $K in
   human_tunif)   DATA=robocasa_human50_matched; SRC=human; export STARVLA_TIME_BETA=1.0,1.0 ;;
   agent_hqdz)    DATA=robocasa_agent50_hqdz; SRC=agent_hqdz ;;
   agent_hq)      DATA=robocasa_agent50_hq; SRC=agent_hq ;;
+  human_ep3)     DATA=robocasa_human50_ep3; SRC=human_ep3 ;;
+  human_ep6)     DATA=robocasa_human50_ep6; SRC=human_ep6 ;;
   *) echo "unknown kind $K"; exit 1 ;;
 esac
 export HF_HOME=/mnt/nvme/duhoekim/hf_home TRANSFORMERS_CACHE=/mnt/nvme/duhoekim/hf_home/hub WANDB_MODE=online
